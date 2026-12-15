@@ -6,26 +6,22 @@
 ![Spring Boot 3.5](https://img.shields.io/badge/Spring%20Boot-3.5.16-6DB33F?logo=springboot&logoColor=white)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
-面向即时配送运营场景的 AI Harness 参考实现。项目将确定性工作流、Mock 业务工具、轻量知识检索、OpenAI 兼容模型接口、评测脚手架和人工复核型安全检查组合在一起。
+Delivery Harness 是面向即时配送运营团队的异常订单分析与赔付决策平台。客服通过工作台建案、补证和发起分析，审核人按权限复核，策略团队用冻结样本比较版本并发布配置。规则引擎计算赔付建议，系统记录人工决定和审计，不直接执行支付。
 
-> [!IMPORTANT]
-> 本仓库是教学与验证用途的 MVP，不是可直接投产的配送或赔付系统。业务工具使用合成数据，多数状态保存在内存中，模型输出仅供建议。请勿将应用直接暴露到公网、输入真实个人/订单数据，或在缺少鉴权、策略执行和人工审批的情况下执行赔付决策。
+[产品手册](docs/wiki/Home.md) · [首次复核](docs/wiki/Getting-Started.md) · [接口示例](docs/wiki/API.md) · [架构](docs/wiki/Architecture.md) · [试点部署](docs/wiki/Operations.md)
 
-## 已实现能力
+## 从哪里开始
 
-- 两条同步工作流：异常订单分析、赔付建议。
-- 四个本地注册工具：订单、ETA、站点运力、赔付规则。每个工具的返回都由入参决定。
-- 合成订单按 order_id 落到六个具名场景，其中包含一个准时送达的对照单。
-- 确定性时间轴拆解（调度等待 / 到店 / 出餐等待 / 路途四段），与模型答案并列返回，作为模型必须跑赢的基线。
-- 赔付金额由规则引擎决定，模型不参与定价（见 [ADR-0002](docs/adr/0002-rule-engine-owns-the-compensation-amount.md)）。
-- 兼容 OpenAI Chat Completions 的客户端抽象为接口，工作流可在无模型环境下测试。
-- 内存文档导入、文本切片、按查询词命中率打分的词法检索，以及开机播种的规则库与案例库。
-- 内存评测运行；当用例未声明期望时，评分器报告「未度量」而不是满分。
-- 请求 Trace ID、真实的分步耗时、有界 Trace 存储、按场景的指标、反馈存储和建议式输出检查。
-- 可选依赖不可用但确定性结果仍可返回时，工作流状态为 `DEGRADED`；受影响步骤会记录为失败，避免与完整成功混淆。
-- 本地 Ollama 配置、回归测试、Maven Wrapper 和 GitHub Actions CI。
+| 目标 | 页面与接口 | 能力与数据范围 |
+| --- | --- | --- |
+| 团队处理案件 | `/workbench/index.html` 和 `/api/v2` | 租户、角色、城市与站点授权，持久任务队列、证据快照、独立复核、反馈与审计 |
+| 核验政策和发布配置 | [评测与发布](docs/wiki/Evaluation-and-Release.md) | 版本化政策与知识、基线比较、分场景门禁、灰度路由和撤回 |
+| 复现实例 | `/index.html` 和 `/api/cases` | [单案基准](docs/wiki/Benchmark.md)使用独立内存存储和合成证据，仅限演示 |
+| 维护旧客户端 | `/api/v1` | 同步分析、词法检索及内存评测，pilot 禁用 |
 
-以下能力**尚未实现**：自主 Agent 规划、真实业务工具集成、经生产验证的持久化存储、向量 Embedding/Milvus RAG、经组织验收的身份集成、生产配额、分布式追踪、自动执行赔付。详见[已知限制](#已知限制)。
+默认 demo 在本机使用公开演示身份、合成数据和内存 H2。组织试点使用 pilot 模式，接入 OIDC、持久数据库和只读订单源。上线范围取决于目标环境的权限、恢复演练和业务效果验收。
+
+## 决策与运行约定
 
 ### 可信决策语义（破坏性变更）
 
@@ -57,8 +53,7 @@ pilot 需要显式设置 `HARNESS_LLM_ALLOWED_HOSTS` 并使用 HTTPS（测试可
 平台记录和审计使用 JDBC 与 core 模块内的 Flyway 迁移；附件正文与索引元数据
 分开存放。读取不提交事务，写入、乐观锁与审计共用事务。审计使用时间戳加事件
 ID 排序并在 SQL 中按授权范围分页。默认 H2 仅为内存演示；持久化部署需配置
-`HARNESS_DATABASE_URL`、用户名和密码。已提供 PostgreSQL 驱动，但 H2 迁移
-测试不能证明真实 PostgreSQL 部署已验收。见 [ADR-0006](docs/adr/0006-indexed-metadata-and-separated-material-content.md)。
+`HARNESS_DATABASE_URL`、用户名和密码。构建使用嵌入式 PostgreSQL 验证迁移、队列和存储，目标库仍需恢复演练。见 [ADR-0006](docs/adr/0006-indexed-metadata-and-separated-material-content.md)。
 
 ### 显式 API 身份（破坏性变更）
 
@@ -121,8 +116,7 @@ v2 政策候选会校验统一赔付方式、公式、金额边界、币种和�
 
 ### 冻结运行配置
 
-运行版本冻结政策、知识、模型与任务设置及其哈希；发布需独立身份和匹配的
-通过评测证据。pilot 没有已发布版本就拒绝执行，单个运行包上限为 512 KiB。
+运行版本冻结政策、知识、模型与任务设置及其哈希。配置作者须与数据集作者、评测发起人和发布者分别独立。每个声明场景默认至少需要 2 条（demo）或 20 条（pilot）已度量且通过的结果。配置及路由支持撤回，详见[评测与发布](docs/wiki/Evaluation-and-Release.md)。pilot 没有已发布版本就拒绝执行，单个运行包上限为 512 KiB。
 配置可见性同时检查政策与每份知识范围，宽范围政策不能暴露受限文档。
 列表只返回保留授权范围的元数据，完整运行包需单独授权读取。
 确定性模式不请求模型服务。
@@ -131,7 +125,7 @@ v2 政策候选会校验统一赔付方式、公式、金额边界、币种和�
 
 v2 评测冻结数据集、运行配置与评分器哈希，按期望字段精确评分并对照确定性
 基线；缺少标签标记 `NOT_MEASURED`，不能与旧词法评分混作同一口径。
-盲测集需要审核标签，执行成功不代表发布门禁通过。范围校验覆盖运行知识和
+发布门禁核对订单来源和人员分离，盲测期望值仍需独立审核。范围校验覆盖运行知识和
 每条样本；进程重启的运行显式失败，并提示使用冻结快照重新评测。
 GET 不补种子，合成评测数据只在 demo 启动阶段初始化。
 评测结果分页保留样本编号、执行状态、候选与基线评分摘要，包括 NOT_MEASURED
@@ -227,29 +221,33 @@ HARNESS_LLM_MODEL=qwen2.5:7b \
 
 ```mermaid
 flowchart LR
-    Client["REST 客户端"] --> Api["harness-api\nHTTP、校验、Trace"]
-    Api --> Agent["core: agent\n固定工作流"]
-    Agent --> Tools["core: tool\n合成业务工具"]
-    Agent --> Knowledge["core: knowledge\n播种规则与词法检索"]
-    Agent --> LLM["core: llm\nOpenAI 兼容客户端"]
-    Agent --> Observe["core: observe\nTrace 与指标"]
-    LLM --> Model["Ollama 或兼容服务"]
-    Api --> Eval["core: eval"]
-    Eval --> Agent
+    UI["v2 workbench"] --> API["Spring MVC / bearer / scope"]
+    API --> Cases["Cases and evidence"]
+    Cases --> Source["Read-only orders"]
+    API --> Queue["Durable executions"]
+    Config["Versioned runtime"] --> Queue
+    Queue --> Workflow["Timeline and rule engine"]
+    Workflow --> Review["Independent review"]
+    Workflow --> Model["Optional model"]
+    Review --> Eval["Feedback and evaluation"]
+    Eval --> Config
+    Cases --> Store[("JDBC / Flyway")]
+    Queue --> Store
+    Review --> Store
+    Demo["Single-case demo"] --> Bench["Evidence and policy bundle"]
+    Bench --> Memory[("In-memory cases")]
 ```
 
-旧 v1 工作流在本机演示中同步执行；v2 使用冻结输入的持久执行队列。默认 demo 采用内存 H2 和确定性运行配置；pilot 需要持久 JDBC、OIDC 与明确配置的只读订单源。
+详见[架构与数据流](docs/wiki/Architecture.md)及[模块划分决策](docs/adr/0004-three-maven-modules-instead-of-nine.md)。
 
 ## 模块说明
 
 | 模块 | 实际职责 |
 | --- | --- |
 | `harness-common` | DTO、异常、JSON/文本工具和 Trace 上下文。无内部依赖。 |
-| `harness-core` | 所有做决策的部分：`agent`（工作流、时间轴、Guardrail、输出格式化）、`tool`（合成业务工具）、`llm`（模型路由与传输）、`knowledge`（播种规则与案例、词法检索）、`eval`（用例、评测运行、评分器）、`observe`（Trace、指标、反馈）。 |
-| `harness-api` | 可执行的 Spring Boot 应用：Controller、校验、异常映射、请求 Trace。 |
-| `llm-inference` | 固定版本的 Ollama 容器定义和冒烟测试脚本 |
-
-Java 包名没有变——`com.delivery.harness.{agent,tool,llm,knowledge,eval,observe}` 仍然存在，含义也不变。移动的只是 Maven 构建边界，见 [ADR-0004](docs/adr/0004-three-maven-modules-instead-of-nine.md)。
+| `harness-core` | v2 案件、队列、评测、版本与存储，工作流、工具和模型调用，以及独立单案基准。 |
+| `harness-api` | Spring Boot 入口、认证、请求校验、HTTP 接口、两个工作台与契约生成。 |
+| `llm-inference` | 可选的 Ollama 容器定义和冒烟测试。 |
 
 ## 环境要求
 
@@ -260,103 +258,30 @@ Java 包名没有变——`com.delivery.harness.{agent,tool,llm,knowledge,eval,o
 
 ## 快速开始
 
-### 1. 启动本地模型
-
-如果本机已经运行 Ollama，可以跳过第一条命令。
-
-```bash
-docker compose up -d ollama
-docker compose exec ollama ollama pull qwen2.5:7b
-```
-
-Compose 端口只绑定到 `127.0.0.1`。模型权重需要单独下载，不属于本仓库及其 MIT 许可证范围。
-
-### 2. 构建与测试
+在仓库根目录运行以下命令。首次验证会下载测试用 PostgreSQL 二进制文件。默认 v2 演示无需模型服务。
 
 ```bash
 ./mvnw clean verify
+HARNESS_MODE=demo HARNESS_DETERMINISTIC_ONLY=true java -jar harness-api/target/harness-api.jar
 ```
 
-### 3. 启动 API
+打开 [v2 工作台](http://127.0.0.1:8080/workbench/index.html)，使用 `demo-agent-token` 创建 `DEMO-002` 超时案件并发起赔付建议。换用 `demo-supervisor-token` 认领并批准。默认建议为 20.00 元，批准后仍显示 `NOT_EXECUTED`。参见[操作步骤](docs/wiki/Getting-Started.md)。
+
+### API 入口
 
 ```bash
-./mvnw -pl harness-api -am package
-java -jar harness-api/target/harness-api.jar
+curl -fsS -H 'Authorization: Bearer demo-agent-token' http://127.0.0.1:8080/api/v2/session
 ```
 
-API 默认监听 `http://localhost:8080`。
+用相同身份访问 `GET /api/v2/openapi` 获取当前契约。[接口示例](docs/wiki/API.md)包含建案、幂等提交和查询。v2 案件返回顶层视图，版本资源使用记录包装。旧版接口见[兼容演示](#旧版兼容演示)。
 
-### Release 制品
+### 可选模型与发布制品
 
-带 `v*` 标签的版本会发布可运行的 `harness-api` fat JAR，并附带 SHA-256
-校验文件，作为 GitHub Release 资产。本项目仍处于 0.x 阶段：HTTP 接口和
-响应字段可能在不提升主版本号的情况下变化；如果依赖响应结构，请固定到具体 Tag。
-
-### 4. 调用工作流
-
-异常订单分析：
-
-```bash
-curl --fail-with-body \
-  -H 'Authorization: Bearer demo-agent-token' \
-  --request POST \
-  --header 'Content-Type: application/json' \
-  --data '{"order_id":"DEMO-001"}' \
-  http://localhost:8080/api/v1/analyze/abnormal-order
-```
-
-赔付建议：
-
-```bash
-curl --fail-with-body \
-  -H 'Authorization: Bearer demo-agent-token' \
-  --request POST \
-  --header 'Content-Type: application/json' \
-  --data '{"order_id":"DEMO-002","complaint_type":"OVERTIME"}' \
-  http://localhost:8080/api/v1/analyze/compensation
-```
-
-对于 `DAMAGED` 投诉，请传入 `"damage_level":"FULL"` 或
-`"damage_level":"PARTIAL"`。缺少证据时，规则会返回 0 元并要求人工复核；赔付金额始终由规则引擎决定，模型不能改写。
-
-所有响应使用统一封装：
-
-```json
-{
-  "code": 0,
-  "message": "success",
-  "data": {
-    "executionId": "...",
-    "traceId": "...",
-    "status": "SUCCESS",
-    "steps": []
-  },
-  "traceId": "..."
-}
-```
-
-同一个 Trace ID 也会写入 `X-Trace-Id` 响应头。
-
-## API 一览
-
-| 方法 | 路径 | 用途 |
-| --- | --- | --- |
-| `POST` | `/api/v1/analyze/abnormal-order` | 执行异常订单分析 |
-| `POST` | `/api/v1/analyze/compensation` | 生成赔付建议 |
-| `POST` | `/api/v1/knowledge/ingest` | 导入并切分内存文档 |
-| `POST` | `/api/v1/knowledge/search` | 检索内存规则、文档和案例 |
-| `POST` | `/api/v1/eval/cases` | 添加内存评测 Case |
-| `GET` | `/api/v1/eval/cases` | 查询评测 Case |
-| `POST` | `/api/v1/eval/run` | 同步运行选定 Case |
-| `GET` | `/api/v1/eval/run/{runId}` | 查询评测运行 |
-| `GET` | `/api/v1/eval/run/{runId}/results` | 查询评测结果 |
-| `GET` | `/api/v1/observe/trace/{traceId}` | 查询已记录的 Trace（如有数据） |
-| `GET` | `/api/v1/observe/traces` | 查询 Trace 列表（如有数据） |
-| `GET` | `/api/v1/observe/metrics` | 查询内存指标（如有数据） |
-| `POST` | `/api/v1/observe/feedback` | 在内存中保存反馈 |
-| `GET` | `/api/v1/observe/feedback` | 查询内存反馈 |
+需要本机模型时运行 `docker compose up -d ollama` 和 `docker compose exec ollama ollama pull qwen2.5:7b`。模型权重单独下载。开启模型工作流时还要关闭全局确定性开关并选择允许调用模型的运行配置。版本发布提供可执行 JAR 和 SHA-256 校验文件。集成时固定已验证的构建和接口契约。
 
 ## 配置
+
+OIDC、数据库和订单源接入详见[试点配置](docs/operations/pilot-runbook.md)。
 
 如需本地配置参考，可复制 `.env.example`。Spring 会直接读取以下环境变量：
 
@@ -401,8 +326,8 @@ HARNESS_LLM_MODEL=qwen2.5:7b ./llm-inference/smoke-test.sh
 
 ## 安全与数据处理
 
-- API 强制显式 bearer 并校验租户、角色及数据范围；匿名失败采用有界限流。组织授权与生产配额仍需部署验收。
-- 工具数据与地址均为合成示例；公开部署时请勿替换为真实个人数据。
+- 所有 API 都需显式 bearer，v2 业务资源另校验租户、角色及数据范围；匿名失败采用有界限流。组织授权与生产配额仍需部署验收。
+- demo 仅使用合成数据。pilot 凭证和个人数据不得进入源码仓库。
 - 导入的知识内容会影响 Prompt，应将知识导入视为 Prompt Injection 信任边界。
 - 建议式检查器只识别少量短语和金额条件，不是完整策略引擎。
 - 旧内存组件仍为有界演示存储；v2 审计和记录使用配置的数据库，备份及生命周期治理需部署验收。实际留存删除在 M2 后另立项目。
@@ -430,6 +355,72 @@ HARNESS_LLM_MODEL=qwen2.5:7b ./llm-inference/smoke-test.sh
 - 验证实际部署升级时的可复现性与供应商/模型版本固定。
 - 度量人工处理时长的前后差值。没有这个数，系统无法证明自己节省了什么。
 - 在当前语料规模下，Embedding 与向量检索**刻意不在** Roadmap 上；重新开启的条件见 [ADR-0003](docs/adr/0003-no-vector-retrieval-at-this-corpus-size.md)。
+
+## 旧版兼容演示
+
+以下 v1 接口仅用于本机兼容验证。pilot 请使用 v2。
+
+异常订单分析：
+
+```bash
+curl --fail-with-body \
+  -H 'Authorization: Bearer demo-agent-token' \
+  --request POST \
+  --header 'Content-Type: application/json' \
+  --data '{"order_id":"DEMO-001"}' \
+  http://localhost:8080/api/v1/analyze/abnormal-order
+```
+
+赔付建议：
+
+```bash
+curl --fail-with-body \
+  -H 'Authorization: Bearer demo-agent-token' \
+  --request POST \
+  --header 'Content-Type: application/json' \
+  --data '{"order_id":"DEMO-002","complaint_type":"OVERTIME"}' \
+  http://localhost:8080/api/v1/analyze/compensation
+```
+
+对于 `DAMAGED` 投诉，请传入 `"damage_level":"FULL"` 或
+`"damage_level":"PARTIAL"`。证据不足时，权威金额保持未知并交人工复核；赔付金额始终由规则引擎决定，模型不能改写。
+
+以下是 v1 分析响应的部分字段。
+
+```json
+{
+  "code": 0,
+  "message": "success",
+  "data": {
+    "executionId": "...",
+    "traceId": "...",
+    "status": "SUCCESS",
+    "steps": []
+  },
+  "traceId": "..."
+}
+```
+
+同一个 Trace ID 也会写入 `X-Trace-Id` 响应头。
+
+### v1 接口一览
+
+| 方法 | 路径 | 用途 |
+| --- | --- | --- |
+| `POST` | `/api/v1/analyze/abnormal-order` | 执行异常订单分析 |
+| `POST` | `/api/v1/analyze/compensation` | 生成赔付建议 |
+| `POST` | `/api/v1/knowledge/ingest` | 导入并切分内存文档 |
+| `POST` | `/api/v1/knowledge/search` | 检索内存规则、文档和案例 |
+| `POST` | `/api/v1/eval/cases` | 添加内存评测 Case |
+| `GET` | `/api/v1/eval/cases` | 查询评测 Case |
+| `POST` | `/api/v1/eval/run` | 同步运行选定 Case |
+| `GET` | `/api/v1/eval/run/{runId}` | 查询评测运行 |
+| `GET` | `/api/v1/eval/run/{runId}/results` | 查询评测结果 |
+| `GET` | `/api/v1/observe/trace/{traceId}` | 查询已记录的 Trace（如有数据） |
+| `GET` | `/api/v1/observe/traces` | 查询 Trace 列表（如有数据） |
+| `GET` | `/api/v1/observe/metrics` | 查询内存指标（如有数据） |
+| `POST` | `/api/v1/observe/feedback` | 在内存中保存反馈 |
+| `GET` | `/api/v1/observe/feedback` | 查询内存反馈 |
 
 ## 参与贡献
 

@@ -6,26 +6,22 @@
 ![Spring Boot 3.5](https://img.shields.io/badge/Spring%20Boot-3.5.16-6DB33F?logo=springboot&logoColor=white)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
-An AI harness reference implementation for on-demand delivery operations. It combines deterministic workflows, mock business tools, lightweight knowledge retrieval, an OpenAI-compatible model endpoint, evaluation scaffolding, and human-review guardrails.
+Delivery Harness helps on-demand delivery teams investigate exceptions and review compensation suggestions. Agents collect evidence, reviewers decide how to handle each case, and policy teams compare configurations before release. Rules determine suggested amounts. The platform records decisions and audit events without executing payments.
 
-> [!IMPORTANT]
-> This repository is an educational MVP, not a production-ready delivery or compensation system. Business tools use synthetic data, most state is held in memory, and model output is advisory. Do not expose the application to the public internet, submit real personal/order data, or execute compensation decisions without authentication, policy enforcement, and human approval.
+[Field guide](docs/wiki/English.md) · [中文产品手册](docs/wiki/Home.md) · [v2 contract](docs/api/v2.md) · [Architecture decisions](docs/adr/README.md) · [Pilot runbook](docs/operations/pilot-runbook.md)
 
-## What is implemented
+## Choose a workflow
 
-- Two synchronous workflows: abnormal-order analysis and compensation suggestion.
-- Four locally registered tools for orders, ETA, station capacity, and compensation rules. Every tool derives its result from its arguments.
-- Synthetic orders that vary by order ID across six named scenarios, including one delivered on time.
-- A deterministic timeline that splits an order into dispatch wait, to-shop, merchant prep, and on-road legs, reported alongside the model's answer as the baseline it has to beat.
-- Compensation amounts decided by the rule engine, never by the model ([ADR-0002](docs/adr/0002-rule-engine-owns-the-compensation-amount.md)).
-- OpenAI-compatible chat-completions client behind an interface, so workflows are testable without a model.
-- In-memory document ingestion, text chunking, lexical retrieval scored by query-term overlap, and a rule and case base seeded at startup.
-- In-memory evaluation runs whose scorers report "not measured" rather than a perfect score when a case declares no expectation.
-- Request trace IDs, per-step durations, a bounded trace store, per-scenario metrics, feedback storage, and advisory output checks.
-- Completed workflows with an unavailable optional dependency are reported as `DEGRADED`; the deterministic result remains available and the affected step is recorded as failed.
-- A local Ollama profile, regression tests, Maven Wrapper, and GitHub Actions CI.
+| Goal | Entry point | Capabilities and scope |
+| --- | --- | --- |
+| Handle cases as a team | `/workbench/index.html` and `/api/v2` | Tenant, role, city and station controls, durable jobs, evidence snapshots, independent review, feedback and audit |
+| Release a configuration | [Publication gate](docs/api/v2.md#runtime-publication-gate) | Versioned policy and knowledge, baseline comparisons, scenario checks, rollout and withdrawal |
+| Reproduce a single decision | `/index.html` and `/api/cases` | Demo benchmark with synthetic evidence and an independent in-memory case store |
+| Maintain legacy clients | `/api/v1` | Synchronous analysis, lexical retrieval and in-memory evaluation, disabled in pilot |
 
-The following are intentionally **not** claimed as implemented: autonomous agent planning, production tool integrations, production-validated persistence, vector embeddings/Milvus RAG, organization-validated identity integration, production quotas, distributed tracing, or automatic compensation execution. See [Known limitations](#known-limitations).
+Local demo uses public synthetic identities, synthetic orders and in-memory H2. For an organizational pilot, connect OIDC, a persistent database and a read-only order source. Validate access, recovery and business outcomes in the target environment before expanding use.
+
+## Decision and runtime behavior
 
 ### Trusted decision semantics (breaking changes)
 
@@ -65,8 +61,7 @@ writes and audit events share one transaction with optimistic version checks.
 Audit ordering uses timestamps and event IDs, with scoped SQL pagination.
 The default H2 database is an in-memory demonstration; configure
 `HARNESS_DATABASE_URL`, username and password for a durable deployment.
-PostgreSQL drivers are included, but H2 migration tests do not certify a real
-PostgreSQL deployment. See [ADR-0006](docs/adr/0006-indexed-metadata-and-separated-material-content.md).
+Embedded PostgreSQL tests cover migrations, storage and queue execution. Verify recovery against the target database. See [ADR-0006](docs/adr/0006-indexed-metadata-and-separated-material-content.md).
 
 ### Explicit API identity (breaking change)
 
@@ -158,8 +153,7 @@ full immutable bundle. Deterministic mode requires no provider request.
 V2 evaluations freeze datasets, runtime bundles and scorer hashes, compare
 exact expected fields against a deterministic baseline, and mark missing labels
 NOT_MEASURED. These scores must not be compared with legacy lexical scores.
-Blind datasets require reviewed labels; execution completion alone cannot pass
-the publication gate. Scope checks cover runtime knowledge and every sample.
+Review blind labels independently. The gate checks evidence provenance and author separation, but does not certify each expected value. Scope checks cover runtime knowledge and every sample.
 Restarted runs fail explicitly with frozen-snapshot retry guidance. GET does not
 seed defaults; synthetic evaluation datasets are initialized only in demo startup.
 Result pages preserve sample IDs, execution status and both candidate/baseline
@@ -275,29 +269,33 @@ exemption signals, keep extraction disabled (ADR-0011 exit clause).
 
 ```mermaid
 flowchart LR
-    Client["REST client"] --> Api["harness-api\nHTTP, validation, tracing"]
-    Api --> Agent["core: agent\nfixed workflows"]
-    Agent --> Tools["core: tool\nsynthetic business tools"]
-    Agent --> Knowledge["core: knowledge\nseeded rules, lexical retrieval"]
-    Agent --> LLM["core: llm\nOpenAI-compatible client"]
-    Agent --> Observe["core: observe\ntrace and metrics"]
-    LLM --> Model["Ollama or compatible endpoint"]
-    Api --> Eval["core: eval"]
-    Eval --> Agent
+    UI["v2 workbench"] --> API["Spring MVC / bearer / scope"]
+    API --> Cases["Cases and evidence"]
+    Cases --> Source["Read-only orders"]
+    API --> Queue["Durable executions"]
+    Config["Versioned runtime"] --> Queue
+    Queue --> Workflow["Timeline and rule engine"]
+    Workflow --> Review["Independent review"]
+    Workflow --> Model["Optional model"]
+    Review --> Eval["Feedback and evaluation"]
+    Eval --> Config
+    Cases --> Store[("JDBC / Flyway")]
+    Queue --> Store
+    Review --> Store
+    Demo["Single-case demo"] --> Bench["Evidence and policy bundle"]
+    Bench --> Memory[("In-memory cases")]
 ```
 
-Legacy v1 workflows run synchronously for local demo. V2 uses the durable execution queue with frozen inputs. Default demo uses in-memory H2 and deterministic runtime; pilot requires persistent JDBC, OIDC and a configured read-only order source.
+See the [architecture guide](docs/wiki/Architecture.md) and [module boundaries](docs/adr/0004-three-maven-modules-instead-of-nine.md).
 
 ## Modules
 
 | Module | Responsibility |
 | --- | --- |
 | `harness-common` | DTOs, exceptions, JSON/text helpers, and trace context. No internal dependencies. |
-| `harness-core` | Everything that decides something: `agent` (workflows, timeline, guardrails, formatting), `tool` (synthetic business tools), `llm` (model routing and transport), `knowledge` (seeded rules and cases, lexical retrieval), `eval` (cases, runs, scorers), `observe` (traces, metrics, feedback). |
-| `harness-api` | Executable Spring Boot application: controllers, validation, exception mapping, request tracing. |
-| `llm-inference` | Pinned Ollama container definition and smoke-test script. |
-
-Java packages are unchanged — `com.delivery.harness.{agent,tool,llm,knowledge,eval,observe}` still exist and still mean the same thing. Only the Maven build boundary moved; see [ADR-0004](docs/adr/0004-three-maven-modules-instead-of-nine.md).
+| `harness-core` | Cases, queue, evaluation, versioning, storage, workflows, tools, model calls and the separate single-case benchmark. |
+| `harness-api` | Spring Boot entry point, authentication, validation, controllers, both workbenches and contract generation. |
+| `llm-inference` | Optional Ollama container definition and smoke tests. |
 
 ## Prerequisites
 
@@ -308,103 +306,30 @@ Java packages are unchanged — `com.delivery.harness.{agent,tool,llm,knowledge,
 
 ## Quick start
 
-### 1. Start a local model
-
-If Ollama already runs on your machine, skip the first command.
-
-```bash
-docker compose up -d ollama
-docker compose exec ollama ollama pull qwen2.5:7b
-```
-
-The Compose port binds to `127.0.0.1` only. Model weights are downloaded separately and are not part of this repository or its MIT license.
-
-### 2. Build and test
+From the repository root, build and start the deterministic demo. Verification downloads PostgreSQL test binaries on first use. No model server is required.
 
 ```bash
 ./mvnw clean verify
+HARNESS_MODE=demo HARNESS_DETERMINISTIC_ONLY=true java -jar harness-api/target/harness-api.jar
 ```
 
-### 3. Run the API
+Open the [v2 workbench](http://127.0.0.1:8080/workbench/index.html). Use `demo-agent-token` to create an `OVERTIME` case for `DEMO-002` and request a compensation suggestion. Switch to `demo-supervisor-token` to claim and approve the CNY 20.00 suggestion. Payment status stays `NOT_EXECUTED`. See the [field guide](docs/wiki/English.md).
+
+### API entry points
 
 ```bash
-./mvnw -pl harness-api -am package
-java -jar harness-api/target/harness-api.jar
+curl -fsS -H 'Authorization: Bearer demo-agent-token' http://127.0.0.1:8080/api/v2/session
 ```
 
-The API listens on `http://localhost:8080` by default.
+Request `GET /api/v2/openapi` with the same bearer for the current contract. The [API examples](docs/wiki/API.md) cover case creation, idempotent submission and polling. Cases return top-level views, while versioned resources use record envelopes. See [legacy demo](#legacy-demo) for v1 clients.
 
-### Release artifacts
+### Optional model and release artifacts
 
-Tagged releases publish the runnable `harness-api` fat JAR and a SHA-256
-checksum as GitHub Release assets. This is a 0.x release: the HTTP surface
-and response fields may change without a major-version bump. Pin a tag if you
-depend on the response shape.
-
-### 4. Call a workflow
-
-```bash
-curl --fail-with-body \
-  -H 'Authorization: Bearer demo-agent-token' \
-  --request POST \
-  --header 'Content-Type: application/json' \
-  --data '{"order_id":"DEMO-001"}' \
-  http://localhost:8080/api/v1/analyze/abnormal-order
-```
-
-Compensation suggestion:
-
-```bash
-curl --fail-with-body \
-  -H 'Authorization: Bearer demo-agent-token' \
-  --request POST \
-  --header 'Content-Type: application/json' \
-  --data '{"order_id":"DEMO-002","complaint_type":"OVERTIME"}' \
-  http://localhost:8080/api/v1/analyze/compensation
-```
-
-For `DAMAGED` complaints, pass `"damage_level":"FULL"` or
-`"damage_level":"PARTIAL"`. Without evidence, the policy returns zero and
-requires manual review; the rule engine, not the model, remains authoritative.
-
-Every response uses an envelope similar to:
-
-```json
-{
-  "code": 0,
-  "message": "success",
-  "data": {
-    "executionId": "...",
-    "traceId": "...",
-    "status": "SUCCESS",
-    "steps": []
-  },
-  "traceId": "..."
-}
-```
-
-The same trace ID is returned in the `X-Trace-Id` response header.
-
-## API surface
-
-| Method | Path | Purpose |
-| --- | --- | --- |
-| `POST` | `/api/v1/analyze/abnormal-order` | Run abnormal-order analysis |
-| `POST` | `/api/v1/analyze/compensation` | Generate a compensation suggestion |
-| `POST` | `/api/v1/knowledge/ingest` | Ingest and chunk an in-memory document |
-| `POST` | `/api/v1/knowledge/search` | Search in-memory rules, documents, and cases |
-| `POST` | `/api/v1/eval/cases` | Add an in-memory evaluation case |
-| `GET` | `/api/v1/eval/cases` | List evaluation cases |
-| `POST` | `/api/v1/eval/run` | Run selected cases synchronously |
-| `GET` | `/api/v1/eval/run/{runId}` | Read an evaluation run |
-| `GET` | `/api/v1/eval/run/{runId}/results` | Read evaluation results |
-| `GET` | `/api/v1/observe/trace/{traceId}` | Read a recorded trace, when populated |
-| `GET` | `/api/v1/observe/traces` | List recorded traces, when populated |
-| `GET` | `/api/v1/observe/metrics` | Read in-memory metrics, when populated |
-| `POST` | `/api/v1/observe/feedback` | Store feedback in memory |
-| `GET` | `/api/v1/observe/feedback` | List in-memory feedback |
+For local model calls, run `docker compose up -d ollama` and `docker compose exec ollama ollama pull qwen2.5:7b`. Model weights are downloaded separately. Enable model use in both the global workflow settings and the selected runtime. Tagged releases provide a runnable JAR and SHA-256 checksum. Pin a verified build and its API contract when integrating.
 
 ## Configuration
+
+See [pilot setup](docs/operations/pilot-runbook.md) for OIDC, JDBC and the order adapter.
 
 Copy `.env.example` if you want a local reference. Spring reads the following environment variables directly:
 
@@ -449,8 +374,8 @@ Unit and API regression tests cover both workflows. Both workflows are covered e
 
 ## Security and data handling
 
-- APIs require explicit bearer identities and enforce tenant/role/scope. Anonymous failures use bounded throttling. Organizational permission grants and production quota policy require deployment review.
-- Tool data and addresses are synthetic examples; do not replace them with real personal data in a public deployment.
+- All APIs require bearer identities. Scoped v2 resources enforce tenant, role and data boundaries. Anonymous failures use bounded throttling. Organizational permission grants and production quota policy require deployment review.
+- Use only synthetic data in demo. Keep pilot credentials and personal data out of source control.
 - Ingested documents can influence prompts. Treat knowledge ingestion as a prompt-injection trust boundary.
 - The advisory checker detects a small set of phrases and amount conditions; it is not a policy engine.
 - Legacy memory stores are bounded demonstration components. V2 audit and records use the configured database; backups and lifecycle governance require deployment review. Actual retention deletion is excluded until a separate project after M2 acceptance.
@@ -478,6 +403,71 @@ Unit and API regression tests cover both workflows. Both workflows are covered e
 - Validate reproducibility and model/provider version pinning across actual deployment upgrades.
 - Measure reviewer handling time before and after. Without it, the system cannot demonstrate that it saves anything.
 - Embedding generation and vector retrieval are deliberately **not** on this roadmap at the current corpus size; see [ADR-0003](docs/adr/0003-no-vector-retrieval-at-this-corpus-size.md) for the conditions that would reopen it.
+
+## Legacy demo
+
+These v1 endpoints support local compatibility testing. Use v2 in pilot.
+
+```bash
+curl --fail-with-body \
+  -H 'Authorization: Bearer demo-agent-token' \
+  --request POST \
+  --header 'Content-Type: application/json' \
+  --data '{"order_id":"DEMO-001"}' \
+  http://localhost:8080/api/v1/analyze/abnormal-order
+```
+
+Compensation suggestion:
+
+```bash
+curl --fail-with-body \
+  -H 'Authorization: Bearer demo-agent-token' \
+  --request POST \
+  --header 'Content-Type: application/json' \
+  --data '{"order_id":"DEMO-002","complaint_type":"OVERTIME"}' \
+  http://localhost:8080/api/v1/analyze/compensation
+```
+
+For `DAMAGED` complaints, pass `"damage_level":"FULL"` or
+`"damage_level":"PARTIAL"`. With insufficient evidence, the authoritative amount stays unknown and
+requires manual review; the rule engine, not the model, remains authoritative.
+
+A v1 analysis response includes the following fields.
+
+```json
+{
+  "code": 0,
+  "message": "success",
+  "data": {
+    "executionId": "...",
+    "traceId": "...",
+    "status": "SUCCESS",
+    "steps": []
+  },
+  "traceId": "..."
+}
+```
+
+The same trace ID is returned in the `X-Trace-Id` response header.
+
+### v1 endpoints
+
+| Method | Path | Purpose |
+| --- | --- | --- |
+| `POST` | `/api/v1/analyze/abnormal-order` | Run abnormal-order analysis |
+| `POST` | `/api/v1/analyze/compensation` | Generate a compensation suggestion |
+| `POST` | `/api/v1/knowledge/ingest` | Ingest and chunk an in-memory document |
+| `POST` | `/api/v1/knowledge/search` | Search in-memory rules, documents, and cases |
+| `POST` | `/api/v1/eval/cases` | Add an in-memory evaluation case |
+| `GET` | `/api/v1/eval/cases` | List evaluation cases |
+| `POST` | `/api/v1/eval/run` | Run selected cases synchronously |
+| `GET` | `/api/v1/eval/run/{runId}` | Read an evaluation run |
+| `GET` | `/api/v1/eval/run/{runId}/results` | Read evaluation results |
+| `GET` | `/api/v1/observe/trace/{traceId}` | Read a recorded trace, when populated |
+| `GET` | `/api/v1/observe/traces` | List recorded traces, when populated |
+| `GET` | `/api/v1/observe/metrics` | Read in-memory metrics, when populated |
+| `POST` | `/api/v1/observe/feedback` | Store feedback in memory |
+| `GET` | `/api/v1/observe/feedback` | List in-memory feedback |
 
 ## Contributing
 

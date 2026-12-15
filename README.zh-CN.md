@@ -1,25 +1,67 @@
-# Delivery Harness Engineering Platform
+# Delivery Harness
 
-简体中文 | [English](README.md)
+[English](README.md) · **简体中文** | [Wiki in English](https://github.com/diudiu-tech/delivery-harness/wiki/English) · [中文 Wiki](https://github.com/diudiu-tech/delivery-harness/wiki)
 
 ![Java 17](https://img.shields.io/badge/Java-17-ED8B00?logo=openjdk&logoColor=white)
 ![Spring Boot 3.5](https://img.shields.io/badge/Spring%20Boot-3.5.16-6DB33F?logo=springboot&logoColor=white)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
-Delivery Harness 是面向即时配送运营团队的异常订单分析与赔付决策平台。客服通过工作台建案、补证和发起分析，审核人按权限复核，策略团队用冻结样本比较版本并发布配置。规则引擎计算赔付建议，系统记录人工决定和审计，不直接执行支付。
+Delivery Harness 帮助即时配送团队处理超时、损坏等异常订单。客服收集证据，规则引擎按政策计算赔付建议，另一位审核人复核并决定如何处理。平台记录决定和依据，不直接付款。
 
-[产品手册](docs/wiki/Home.md) · [首次复核](docs/wiki/Getting-Started.md) · [接口示例](docs/wiki/API.md) · [架构](docs/wiki/Architecture.md) · [试点部署](docs/wiki/Operations.md)
+[快速开始](#快速开始) · [架构](#架构) · [API 契约](docs/api/v2.md) · [配置](#配置) · [试点运行手册](docs/operations/pilot-runbook.md)
 
 ## 从哪里开始
 
-| 目标 | 页面与接口 | 能力与数据范围 |
+| 目标 | 入口 | 操作指南 |
 | --- | --- | --- |
-| 团队处理案件 | `/workbench/index.html` 和 `/api/v2` | 租户、角色、城市与站点授权，持久任务队列、证据快照、独立复核、反馈与审计 |
-| 核验政策和发布配置 | [评测与发布](docs/wiki/Evaluation-and-Release.md) | 版本化政策与知识、基线比较、分场景门禁、灰度路由和撤回 |
-| 复现实例 | `/index.html` 和 `/api/cases` | [单案基准](docs/wiki/Benchmark.md)使用独立内存存储和合成证据，仅限演示 |
-| 维护旧客户端 | `/api/v1` | 同步分析、词法检索及内存评测，pilot 禁用 |
+| 建案、核验证据和复核赔付建议 | `/workbench/index.html` · `/api/v2` | [案件与复核](https://github.com/diudiu-tech/delivery-harness/wiki/Case-Review) |
+| 评测候选配置并按范围灰度发布 | v2 工作台 | [评测与发布](https://github.com/diudiu-tech/delivery-harness/wiki/Evaluation-and-Release) |
+| 观察补证如何改变决定 | `/index.html` · `/api/cases` · 仅限 demo | [单案基准](https://github.com/diudiu-tech/delivery-harness/wiki/Benchmark) |
+| 验证旧客户端兼容性 | `/api/v1` · pilot 禁用 | [旧版兼容演示](#旧版兼容演示) |
 
-默认 demo 在本机使用公开演示身份、合成数据和内存 H2。组织试点使用 pilot 模式，接入 OIDC、持久数据库和只读订单源。上线范围取决于目标环境的权限、恢复演练和业务效果验收。
+[产品手册](https://github.com/diudiu-tech/delivery-harness/wiki)包含两个工作台的操作指南。仓库内保留[随代码版本更新的手册](docs/wiki/Home.md)。
+
+## 环境要求
+
+使用 JDK 17 和仓库自带的 Maven Wrapper。首次构建会下载依赖并启动嵌入式 PostgreSQL 测试实例。本地演示使用合成数据和内存 H2，重启后数据清空。无需启动模型服务或 Docker。
+
+## 快速开始
+
+在仓库根目录运行以下命令。全部演示账号及权限见[首次复核指南](https://github.com/diudiu-tech/delivery-harness/wiki/Getting-Started)。
+
+```bash
+./mvnw clean verify
+HARNESS_MODE=demo HARNESS_DETERMINISTIC_ONLY=true java -jar harness-api/target/harness-api.jar
+```
+
+1. 打开 [v2 工作台](http://127.0.0.1:8080/workbench/index.html)，输入 `demo-agent-token`。为 `DEMO-002` 创建超时案件（`OVERTIME`），发起赔付建议，记下案件 ID。
+2. 等待案件进入 `PENDING_REVIEW`。默认政策建议赔付 **20.00 元**，超过 10.00 元的主管审批线。
+3. 切换到 `demo-supervisor-token`，找到同一案件并认领复核。核对证据、填写理由并批准。案件状态应为 `APPROVED`，付款状态仍为 `NOT_EXECUTED`。
+
+要单独验证补证流程，可用演示客服令牌打开[单案基准](http://127.0.0.1:8080/index.html)。选择 `ORD-IM-DAMAGE-01` 和 `DAMAGED`，再补录 `DAMAGE_LEVEL=FULL`。案件会从等待证据转为升级复核，计算金额为 **48.00 元**。基准使用独立政策，案件与 v2 分开存储。
+
+[组织试点](https://github.com/diudiu-tech/delivery-harness/wiki/Operations)需接入组织身份、持久数据库和只读订单源。扩大使用范围前，先验证权限、数据恢复和业务效果。
+
+### API 入口
+
+```bash
+curl -fsS -H 'Authorization: Bearer demo-agent-token' http://127.0.0.1:8080/api/v2/session
+```
+
+在另一个终端运行上面的命令，确认当前身份。使用相同凭证访问 `GET /api/v2/openapi` 获取当前契约。[接口示例](https://github.com/diudiu-tech/delivery-harness/wiki/API)包含建案、幂等提交和查询。v2 案件返回顶层视图，版本资源使用记录包装。旧版接口见[兼容演示](#旧版兼容演示)。
+
+### 可选模型与发布制品
+
+使用 Docker Compose 在本机运行 Ollama 时，需为所选模型预留足够内存并单独下载模型权重。
+
+```bash
+docker compose up -d ollama
+docker compose exec ollama ollama pull qwen2.5:7b
+```
+
+设置 `HARNESS_DETERMINISTIC_ONLY=false` 后重启应用，并选择 `deterministic_only=false` 的已发布运行配置。服务地址和主机白名单要求见[模型配置](docs/operations/pilot-runbook.md#4-模型开关预算与质量)。
+
+版本发布提供可执行 JAR 和 SHA-256 校验文件。集成时固定已验证的构建和接口契约。
 
 ## 决策与运行约定
 
@@ -213,8 +255,8 @@ HARNESS_LLM_MODEL=qwen2.5:7b \
 ./mvnw -pl harness-core test -Dgroups=live-llm -Dtest=LiveLlmAblationReportTest
 ```
 
-报告输出到 `harness-core/target/ablation-live-report.md`。若模型在 holdout F1 上
-跑不赢 `RegexSignalBaseline` 且无法保持豁免类信号 0 误报，就继续关闭抽取
+报告输出到 `harness-core/target/ablation-live-report.md`。只有当模型在留出集上的 F1
+超过 `RegexSignalBaseline` 且豁免类信号误报为零时，才考虑启用抽取
 （ADR-0011 退出条款）。
 
 ## 架构
@@ -238,7 +280,7 @@ flowchart LR
     Bench --> Memory[("In-memory cases")]
 ```
 
-详见[架构与数据流](docs/wiki/Architecture.md)及[模块划分决策](docs/adr/0004-three-maven-modules-instead-of-nine.md)。
+详见[架构与数据流](https://github.com/diudiu-tech/delivery-harness/wiki/Architecture)及[模块划分决策](docs/adr/0004-three-maven-modules-instead-of-nine.md)。
 
 ## 模块说明
 
@@ -249,57 +291,32 @@ flowchart LR
 | `harness-api` | Spring Boot 入口、认证、请求校验、HTTP 接口、两个工作台与契约生成。 |
 | `llm-inference` | 可选的 Ollama 容器定义和冒烟测试。 |
 
-## 环境要求
-
-- JDK 17 或更高版本
-- Maven 3.6.3 或更高版本，也可使用仓库内置的 Maven Wrapper
-- 仅在容器中运行 Ollama 时需要 Docker Compose
-- 足够运行所选模型的内存；默认示例为 `qwen2.5:7b`
-
-## 快速开始
-
-在仓库根目录运行以下命令。首次验证会下载测试用 PostgreSQL 二进制文件。默认 v2 演示无需模型服务。
-
-```bash
-./mvnw clean verify
-HARNESS_MODE=demo HARNESS_DETERMINISTIC_ONLY=true java -jar harness-api/target/harness-api.jar
-```
-
-打开 [v2 工作台](http://127.0.0.1:8080/workbench/index.html)，使用 `demo-agent-token` 创建 `DEMO-002` 超时案件并发起赔付建议。换用 `demo-supervisor-token` 认领并批准。默认建议为 20.00 元，批准后仍显示 `NOT_EXECUTED`。参见[操作步骤](docs/wiki/Getting-Started.md)。
-
-### API 入口
-
-```bash
-curl -fsS -H 'Authorization: Bearer demo-agent-token' http://127.0.0.1:8080/api/v2/session
-```
-
-用相同身份访问 `GET /api/v2/openapi` 获取当前契约。[接口示例](docs/wiki/API.md)包含建案、幂等提交和查询。v2 案件返回顶层视图，版本资源使用记录包装。旧版接口见[兼容演示](#旧版兼容演示)。
-
-### 可选模型与发布制品
-
-需要本机模型时运行 `docker compose up -d ollama` 和 `docker compose exec ollama ollama pull qwen2.5:7b`。模型权重单独下载。开启模型工作流时还要关闭全局确定性开关并选择允许调用模型的运行配置。版本发布提供可执行 JAR 和 SHA-256 校验文件。集成时固定已验证的构建和接口契约。
-
 ## 配置
 
 OIDC、数据库和订单源接入详见[试点配置](docs/operations/pilot-runbook.md)。
 
-如需本地配置参考，可复制 `.env.example`。Spring 会直接读取以下环境变量：
+参照 [`.env.example`](.env.example) 在启动前设置环境变量。应用不会自动加载 `.env` 文件。
 
 | 变量 | 默认值 | 说明 |
 | --- | --- | --- |
+| `HARNESS_MODE` | `demo` | 组织试点使用 `pilot`，接入组织身份和指定订单源 |
+| `HARNESS_DATABASE_URL` | 内存 H2 | 存储 v2 业务数据及审计事件的 JDBC 地址 |
+| `HARNESS_DETERMINISTIC_ONLY` | `false` | 设为 `true` 关闭工作流模型调用。默认 demo 运行配置也会独立关闭模型调用 |
+| `HARNESS_REVIEW_APPROVAL_THRESHOLD` | `10.00` | 对应 v2 主管审批线 `harness.review.approval-threshold` |
+| `HARNESS_PUBLISH_MIN_SAMPLES_PER_SCENARIO` | demo 为 2，pilot 为 20 | 每个声明场景至少需要的已度量且通过的结果数 |
 | `SERVER_ADDRESS` | `127.0.0.1` | 绑定地址；仅在有意隔离的远程/容器部署中显式设为 `0.0.0.0` |
 | `SERVER_PORT` | `8080` | API 端口 |
 | `HARNESS_LLM_ENDPOINT` | `http://localhost:11434` | OpenAI 兼容服务地址 |
 | `HARNESS_LLM_MODEL` | `qwen2.5:7b` | 默认模型名 |
 | `HARNESS_LLM_API_KEY` | 空 | 可选 Bearer Token，禁止提交真实值 |
-| `HARNESS_LLM_TIMEOUT_SECONDS` | `120` | 模型读取超时秒数 |
+| `HARNESS_LLM_TIMEOUT_SECONDS` | `120` | 单次模型调用的总时限（秒），包含响应体读取和重试 |
 | `HARNESS_MAX_COMPENSATION_AMOUNT` | `50.0` | 建议式赔付金额上限检查 |
 
 以下 Spring 配置项可在 `application.yml` 或 `--property=value` 中设置：
 
 | 配置项 | 默认值 | 说明 |
 | --- | --- | --- |
-| `harness.review.approval-threshold` | `10.0` | 赔付金额达到该值需人工审批 |
+| `harness.review.approval-threshold` | `10.0` | v2 建议金额达到该值时按高风险处理，批准需主管权限 |
 | `harness.knowledge.seed.enabled` | `true` | 启动时载入合成规则库与案例库 |
 | `harness.eval.seed.enabled` | `true` | 启动时载入初始评测用例 |
 | `harness.observe.max-traces` | `500` | 内存 Trace 环形缓冲容量 |
@@ -344,7 +361,7 @@ HARNESS_LLM_MODEL=qwen2.5:7b ./llm-inference/smoke-test.sh
 - Guardrail 会在工作流步骤和最终输出中返回通过/失败，但不能替代人工复核。
 - JDBC/Flyway 已提供平台存储基础；旧版工作流知识、评测及 Trace 仍在内存。配置 PostgreSQL 后仍需单独验证迁移与恢复。
 
-## Roadmap
+## 后续计划
 
 - 验收组织 IdP 接入、撤权、密钥轮换及生产请求配额。
 - 用版本化 Adapter 和契约测试替换 Mock 工具。

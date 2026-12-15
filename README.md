@@ -1,25 +1,67 @@
-# Delivery Harness Engineering Platform
+# Delivery Harness
 
-[简体中文](README.zh-CN.md) | English
+**English** · [简体中文](README.zh-CN.md) | [Wiki in English](https://github.com/diudiu-tech/delivery-harness/wiki/English) · [中文 Wiki](https://github.com/diudiu-tech/delivery-harness/wiki)
 
 ![Java 17](https://img.shields.io/badge/Java-17-ED8B00?logo=openjdk&logoColor=white)
 ![Spring Boot 3.5](https://img.shields.io/badge/Spring%20Boot-3.5.16-6DB33F?logo=springboot&logoColor=white)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
-Delivery Harness helps on-demand delivery teams investigate exceptions and review compensation suggestions. Agents collect evidence, reviewers decide how to handle each case, and policy teams compare configurations before release. Rules determine suggested amounts. The platform records decisions and audit events without executing payments.
+Delivery Harness helps delivery teams investigate late or damaged orders and review compensation suggestions. Agents gather evidence, rules calculate a suggested amount, and an independent reviewer decides how to proceed. The platform records the decision and its supporting evidence. It does not issue payments.
 
-[Field guide](docs/wiki/English.md) · [中文产品手册](docs/wiki/Home.md) · [v2 contract](docs/api/v2.md) · [Architecture decisions](docs/adr/README.md) · [Pilot runbook](docs/operations/pilot-runbook.md)
+[Quick start](#quick-start) · [Architecture](#architecture) · [API contract](docs/api/v2.md) · [Configuration](#configuration) · [Pilot runbook](docs/operations/pilot-runbook.md)
 
 ## Choose a workflow
 
-| Goal | Entry point | Capabilities and scope |
+| Goal | Entry point | Guide |
 | --- | --- | --- |
-| Handle cases as a team | `/workbench/index.html` and `/api/v2` | Tenant, role, city and station controls, durable jobs, evidence snapshots, independent review, feedback and audit |
-| Release a configuration | [Publication gate](docs/api/v2.md#runtime-publication-gate) | Versioned policy and knowledge, baseline comparisons, scenario checks, rollout and withdrawal |
-| Reproduce a single decision | `/index.html` and `/api/cases` | Demo benchmark with synthetic evidence and an independent in-memory case store |
-| Maintain legacy clients | `/api/v1` | Synchronous analysis, lexical retrieval and in-memory evaluation, disabled in pilot |
+| Open a case, verify evidence and review a suggestion | `/workbench/index.html` · `/api/v2` | [Case review](https://github.com/diudiu-tech/delivery-harness/wiki/Case-Review) |
+| Evaluate a configuration and roll it out by scope | v2 workbench | [Evaluation and release](https://github.com/diudiu-tech/delivery-harness/wiki/Evaluation-and-Release) |
+| Explore how new evidence changes a decision | `/index.html` · `/api/cases` · demo only | [Single-case benchmark](https://github.com/diudiu-tech/delivery-harness/wiki/Benchmark) |
+| Test a legacy client | `/api/v1` · disabled in pilot | [Legacy demo](#legacy-demo) |
 
-Local demo uses public synthetic identities, synthetic orders and in-memory H2. For an organizational pilot, connect OIDC, a persistent database and a read-only order source. Validate access, recovery and business outcomes in the target environment before expanding use.
+The [English guide](https://github.com/diudiu-tech/delivery-harness/wiki/English) covers both workbenches. The detailed Wiki pages are in Chinese. A [versioned copy](docs/wiki/English.md) is included in this repository.
+
+## Prerequisites
+
+Use JDK 17 and the included Maven Wrapper. The first build downloads dependencies and runs an embedded PostgreSQL test instance. The local demo uses synthetic data and an in-memory H2 database that resets on restart. No model server or Docker daemon is needed.
+
+## Quick start
+
+Run these commands from the repository root. For the full list of demo accounts, see [Getting started](https://github.com/diudiu-tech/delivery-harness/wiki/Getting-Started).
+
+```bash
+./mvnw clean verify
+HARNESS_MODE=demo HARNESS_DETERMINISTIC_ONLY=true java -jar harness-api/target/harness-api.jar
+```
+
+1. Open the [v2 workbench](http://127.0.0.1:8080/workbench/index.html) and enter `demo-agent-token`. Create an `OVERTIME` case for `DEMO-002` and request a compensation suggestion. Save the case ID.
+2. Wait for `PENDING_REVIEW`. The default policy suggests **CNY 20.00**, above the CNY 10.00 supervisor threshold.
+3. Switch to `demo-supervisor-token`, find the same case and claim the review. Check the evidence and approve with a reason. Expect `APPROVED` and payment status `NOT_EXECUTED`.
+
+For a separate experiment, open the [single-case benchmark](http://127.0.0.1:8080/index.html) with the demo agent token. Select `ORD-IM-DAMAGE-01` and `DAMAGED`, then attest `DAMAGE_LEVEL=FULL`. The case moves from missing evidence to escalation with a calculated amount of **CNY 48.00**. The benchmark has its own policy and case store.
+
+For a [pilot](https://github.com/diudiu-tech/delivery-harness/wiki/Operations), connect organizational identity, a persistent database and a read-only order source. Verify access, recovery and business outcomes before expanding use.
+
+### API entry points
+
+```bash
+curl -fsS -H 'Authorization: Bearer demo-agent-token' http://127.0.0.1:8080/api/v2/session
+```
+
+Run the command above in a second terminal to verify the current identity. Request `GET /api/v2/openapi` with the same bearer for the current contract. The [API examples](https://github.com/diudiu-tech/delivery-harness/wiki/API) cover case creation, idempotent submission and polling. Cases return top-level views, while versioned resources use record envelopes. See [legacy demo](#legacy-demo) for v1 clients.
+
+### Optional model and release artifacts
+
+To run Ollama locally with Docker Compose, download the model separately. Allow enough memory for the selected model.
+
+```bash
+docker compose up -d ollama
+docker compose exec ollama ollama pull qwen2.5:7b
+```
+
+Restart with `HARNESS_DETERMINISTIC_ONLY=false` and select a published runtime with `deterministic_only=false`. See the [model setup](docs/operations/pilot-runbook.md#4-模型开关预算与质量) for endpoint and host requirements.
+
+Tagged releases provide a runnable JAR and SHA-256 checksum. Pin a verified build and its API contract when integrating.
 
 ## Decision and runtime behavior
 
@@ -141,8 +183,8 @@ Runtime versions freeze policy/knowledge/model/task settings and their hashes.
 Publication requires an independent identity and matching passing evaluation
 evidence on a gate-eligible, server-derived dataset whose author and evaluation
 initiator also differ from the config author (see the
-[v2 API notes](docs/api/v2.md#runtime-publication-gate)). Published configs and
-routes can be withdrawn. Pilot execution fails closed without a published version. One bundle
+[v2 API notes](docs/api/v2.md#runtime-publication-gate)). The default minimum per declared scenario is two measured passing results in demo
+and 20 in pilot. Published configs and routes can be withdrawn. Pilot execution fails closed without a published version. One bundle
 is limited to 512 KiB. Configuration visibility includes every embedded knowledge
 scope as well as policy scope; a broad policy cannot expose a restricted document.
 Lists return scope-preserving metadata, and authorized detail reads return the
@@ -261,9 +303,9 @@ HARNESS_LLM_MODEL=qwen2.5:7b \
 ./mvnw -pl harness-core test -Dgroups=live-llm -Dtest=LiveLlmAblationReportTest
 ```
 
-The report is written to `harness-core/target/ablation-live-report.md`. If the
-model does not beat `RegexSignalBaseline` on holdout F1 with zero false-positive
-exemption signals, keep extraction disabled (ADR-0011 exit clause).
+The report is written to `harness-core/target/ablation-live-report.md`. Only consider
+enabling extraction if holdout F1 beats `RegexSignalBaseline` and there are zero
+false-positive exemption signals (ADR-0011 exit clause).
 
 ## Architecture
 
@@ -286,7 +328,7 @@ flowchart LR
     Bench --> Memory[("In-memory cases")]
 ```
 
-See the [architecture guide](docs/wiki/Architecture.md) and [module boundaries](docs/adr/0004-three-maven-modules-instead-of-nine.md).
+See the [architecture guide](https://github.com/diudiu-tech/delivery-harness/wiki/Architecture) and [module boundaries](docs/adr/0004-three-maven-modules-instead-of-nine.md).
 
 ## Modules
 
@@ -297,44 +339,19 @@ See the [architecture guide](docs/wiki/Architecture.md) and [module boundaries](
 | `harness-api` | Spring Boot entry point, authentication, validation, controllers, both workbenches and contract generation. |
 | `llm-inference` | Optional Ollama container definition and smoke tests. |
 
-## Prerequisites
-
-- JDK 17 or newer
-- Maven 3.6.3 or newer, or the included Maven Wrapper
-- Docker with Compose support, only when running Ollama in a container
-- Enough memory for the model you choose; `qwen2.5:7b` is the default example
-
-## Quick start
-
-From the repository root, build and start the deterministic demo. Verification downloads PostgreSQL test binaries on first use. No model server is required.
-
-```bash
-./mvnw clean verify
-HARNESS_MODE=demo HARNESS_DETERMINISTIC_ONLY=true java -jar harness-api/target/harness-api.jar
-```
-
-Open the [v2 workbench](http://127.0.0.1:8080/workbench/index.html). Use `demo-agent-token` to create an `OVERTIME` case for `DEMO-002` and request a compensation suggestion. Switch to `demo-supervisor-token` to claim and approve the CNY 20.00 suggestion. Payment status stays `NOT_EXECUTED`. See the [field guide](docs/wiki/English.md).
-
-### API entry points
-
-```bash
-curl -fsS -H 'Authorization: Bearer demo-agent-token' http://127.0.0.1:8080/api/v2/session
-```
-
-Request `GET /api/v2/openapi` with the same bearer for the current contract. The [API examples](docs/wiki/API.md) cover case creation, idempotent submission and polling. Cases return top-level views, while versioned resources use record envelopes. See [legacy demo](#legacy-demo) for v1 clients.
-
-### Optional model and release artifacts
-
-For local model calls, run `docker compose up -d ollama` and `docker compose exec ollama ollama pull qwen2.5:7b`. Model weights are downloaded separately. Enable model use in both the global workflow settings and the selected runtime. Tagged releases provide a runnable JAR and SHA-256 checksum. Pin a verified build and its API contract when integrating.
-
 ## Configuration
 
 See [pilot setup](docs/operations/pilot-runbook.md) for OIDC, JDBC and the order adapter.
 
-Copy `.env.example` if you want a local reference. Spring reads the following environment variables directly:
+Use [`.env.example`](.env.example) as a reference. Set environment variables before startup. The application does not automatically load `.env`.
 
 | Variable | Default | Description |
 | --- | --- | --- |
+| `HARNESS_MODE` | `demo` | Use `pilot` for organizational identity and the configured order source |
+| `HARNESS_DATABASE_URL` | In-memory H2 | JDBC URL for v2 data and audit events |
+| `HARNESS_DETERMINISTIC_ONLY` | `false` | Set to `true` to disable workflow model calls. The default demo runtime also disables them independently |
+| `HARNESS_REVIEW_APPROVAL_THRESHOLD` | `10.00` | Maps to `harness.review.approval-threshold` for v2 supervisor review |
+| `HARNESS_PUBLISH_MIN_SAMPLES_PER_SCENARIO` | 2 in demo, 20 in pilot | Minimum measured passing results for each declared scenario |
 | `SERVER_ADDRESS` | `127.0.0.1` | Bind address; set `0.0.0.0` only for an intentionally isolated remote/container deployment |
 | `SERVER_PORT` | `8080` | API port |
 | `HARNESS_LLM_ENDPOINT` | `http://localhost:11434` | OpenAI-compatible base URL |
@@ -347,7 +364,7 @@ Additional Spring properties, settable in `application.yml` or as `--property=va
 
 | Property | Default | Description |
 | --- | --- | --- |
-| `harness.review.approval-threshold` | `10.0` | Payouts at or above this value require a human approver |
+| `harness.review.approval-threshold` | `10.0` | v2 suggestions at or above this amount are high risk and require supervisor approval |
 | `harness.knowledge.seed.enabled` | `true` | Load the synthetic rule and case base at startup |
 | `harness.eval.seed.enabled` | `true` | Load the starter evaluation cases at startup |
 | `harness.observe.max-traces` | `500` | Size of the in-memory trace ring |
